@@ -51,8 +51,7 @@ To build it yourself (only the Xcode command-line tools are needed), see [macos/
 
 ## Install on Windows
 
-See [windows/](windows) for the Windows tray app: how to download, install and build it. Releases carry a
-Windows download next to the macOS one.
+See [windows/](windows) for the Windows tray app: how to download, install and build it.
 
 ## Privacy: where the numbers come from
 
