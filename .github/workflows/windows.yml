@@ -1,0 +1,115 @@
+name: Windows
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+    tags:
+      - "win-v*"
+  pull_request:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: windows
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            windows/target
+          key: windows-cargo-${{ hashFiles('windows/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests (pace, forecast, data sources, display)
+        run: cargo test --locked
+
+      - name: Build release exe
+        run: cargo build --locked --release
+
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/claude-usage-bar.exe
+          "{0:N0} bytes" -f $exe.Length
+          $pe = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $offset = [BitConverter]::ToInt32($pe, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($pe, $offset + 24 + 68)
+          if ($subsystem -ne 2) { throw "Expected the Windows GUI subsystem (2), got $subsystem" }
+          "GUI subsystem: ok"
+          (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower() + "  claude-usage-bar.exe" | Out-File -Encoding ascii target/release/claude-usage-bar.exe.sha256
+          Get-Content target/release/claude-usage-bar.exe.sha256
+
+      - name: Smoke test (starts, stays up, exits on request)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target/release/claude-usage-bar.exe -PassThru
+          Start-Sleep -Seconds 5
+          if ($p.HasExited) { throw "The app exited early with code $($p.ExitCode)" }
+          "Still running after 5 s (pid $($p.Id))"
+          # A second copy must exit at once (one instance only).
+          $q = Start-Process -FilePath target/release/claude-usage-bar.exe -PassThru
+          if (-not $q.WaitForExit(5000)) { Stop-Process -Id $q.Id -Force; throw "A second copy kept running" }
+          "Second copy exited: ok"
+          Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-usage-bar-windows
+          path: |
+            windows/target/release/claude-usage-bar.exe
+            windows/target/release/claude-usage-bar.exe.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/win-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: claude-usage-bar-windows
+          path: dist
+
+      - name: Attach the exe to the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l
+          notes="Windows tray app. Download claude-usage-bar.exe and run it; see windows/README.md. The exe is not signed, so SmartScreen may warn on first run."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" claude-usage-bar.exe claude-usage-bar.exe.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" claude-usage-bar.exe claude-usage-bar.exe.sha256 --repo "$GITHUB_REPOSITORY" --title "Windows $TAG" --notes "$notes"
+          fi
